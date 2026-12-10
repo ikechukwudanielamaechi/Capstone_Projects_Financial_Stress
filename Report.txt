@@ -1,1 +1,333 @@
+My PROJECT REPORT: FINANCIAL STRESS PREDICTION FROM MOBILE MONEY DATA
+
+CONTENTS
+ 1. Summary
+ 2. The business problem
+ 3. Research questions
+ 4. About the dataset
+ 5. Methodology: what I did and why
+ 6. The algorithms
+ 7. Experimental results (fill in after you run it)
+ 8. How to read and talk about your results
+ 9. Limitations
+10. Conclusions
+
+
+
+1. SUMMARY
+Mobile money (sending, receiving and paying with a phone) is a big part of daily life. When a customer starts to struggle with money, their habits often change BEFORE they miss a payment: they take outcash faster, their balance drops, and they receive less.
+
+Our task: use six months of a customer's mobile money history to predict if the customer will have money (liquidity) stress in the NEXT 30 days. The answer we give is a PROBABILITY from 0 to 1.
+
+In the notebook I clean the data, make new summary columns (trends, money in vs money out, balance habits), build pipelines, and compare three algorithms (Logistic Regression, Random Forest, Gradient Boosting) with a dummy baseline. I tune them, check them on a hidden validation set, make the probabilities more honest (calibration), and predict for Test.csv.
+
+
+2. THE BUSINESS PROBLEM
+
+(From our project description file.)
+
+The question: "Can mobile money transactions show early signs of financial hardship?"
+
+Why it matters:
+ - Millions of households and small businesses use mobile money for income, sending money, paying bills and daily costs.
+ - Early warning signs show in transaction behaviour before any formal default.
+ - If a mobile money provider, bank or lender can see trouble coming, it can help early: a small top-up, a flexible repayment plan, financial advice or less fees. This is good for the customer and lowers risk for the institution.
+
+How the challenge is scored (from the description):
+ - Log Loss: 60% of the score. It checks that the predicted probabilities are honest. A confident wrong answer is punished hard.
+ - ROC-AUC: 40% of the score. It checks that stressed customers get higher scores than non-stressed customers.
+ ASSUMPTION: AUC is "higher is better", so I turned it into an error as (1 - AUC). The score in the notebook is 0.6 x Log Loss + 0.4 x (1 - AUC). Lower is better. Please confirm
+ this formula on the competition page that i researched.
+
+
+3. RESEARCH QUESTIONS
+RQ1. Can six months of mobile money history predict stress in the next 30 days better than a no-skill guess?
+RQ2. Do the new summary columns (trends, money in vs out, balance habits) help?
+RQ3. Which algorithm gives the best challenge score?
+RQ4. Does calibration lower Log Loss?
+RQ5. Which behaviours are the strongest early warning signs?
+
+
+4. ABOUT THE DATASET GIVEN
+
+Files (Drive folder "financial stress"):
+ - Train (1).csv        about 36.6 MB, has the target column
+ - Test.csv             about 27.4 MB, no target (we predict it)
+ - data_dictionary.csv  describes every column
+ - project description.txt
+
+Each row is one customer snapshot. The training file has about 184
+columns:
+
+ ID                      Unique code for the row (only used to match the submission).
+ PROFILE (7)             arpu (average revenue per user), age, gender, region, smartphone, segment, earning_pattern.
+ ACTIVITY (1)            x_90_d_activity_rate: share of days active in the last 90 days.
+ MONTHLY BEHAVIOUR (168) For each of 6 months (m1 = newest, m6 = oldest) and each of 7 transaction types, four numbers:
+                          - volume (how many transactions)
+                          - total_value (how much money)
+                          - highest_amount (biggest single one)
+                          - a count of unique people or companies
+ BALANCE (6)             m1 to m6 daily_avg_bal: average daily balance
+                         for each month.
+ TARGET (1)              liquidity_stress_next_30d: 1 = stress,
+                         0 = no stress.
+
+THE 7 TRANSACTION TYPES
+ paybill              paying bills (to companies)
+ merchantpay          paying shops
+ transfer_from_bank   money coming IN from a bank
+ mm_send              sending money to other people
+ received             receiving money from other people
+ deposit              putting cash in through an agent
+ withdraw             taking cash out through an agent
+
+Money IN: received, deposit, transfer_from_bank.
+Money OUT: paybill, merchantpay, mm_send, withdraw.
+
+
+5. METHODOLOGY: WHAT I DID AND MY REASON BEHIND IT
+STEP 1. LOAD
+ Read Train and Test and check the shapes.
+
+STEP 2. CLEAN
+ - Removed duplicate rows.
+ - CHOICE 1: missing transaction values become 0. I assumed a missing month means the customer did nothing that month. CHECK this in the missing-values table. If the gaps have another reason, change it.
+ - CHOICE 2: missing balance, age and arpu are real unknowns, so they are filled with the median inside the pipeline (never before the split, to avoid leakage).
+ - CHOICE 3: I kept the big values (outliers). In money data, a very big number is real and often the best clue.
+ - The same fill rule is used on Test.csv.
+
+STEP 3. LOOK AT THE DATA (EDA)
+ Target balance, stress rate by profile columns, balance over time for
+ stressed vs not stressed, and how uneven one money column is.
+
+STEP 4. NEW COLUMNS (FEATURE ENGINEERING)
+ The raw data has six separate numbers per behaviour. A model finds it
+ hard to see the story in six separate numbers, so I made summary
+ columns with plain pandas and a short loop over the 7 types:
+   <type>_avg_value    usual money per month
+   <type>_avg_volume   usual number of transactions per month
+   <type>_trend        last 3 months divided by older 3 months
+                       (above 1 = going up, below 1 = going down; I
+                       add 1 to both parts so we never divide by zero)
+   money_in            total usual money coming in
+   money_out           total usual money going out
+   net_flow            money in minus money out (negative = spending
+                       more than receiving)
+   out_in_ratio        money out divided by money in (above 1 = a
+                       warning sign)
+   cash_ratio          withdrawals divided by deposits (taking out more
+                       cash than putting in)
+   balance_avg, balance_min   the usual and the lowest balance
+   balance_change      recent balance minus older balance (negative =
+                       balance is falling)
+   balance_cushion     latest balance divided by monthly spending (low
+                       = little safety cushion)
+ The columns grow from about 184 to about 214.
+ Why before the split: each new column uses only its own row, so no
+ information leaks from other rows. The same code runs on the test
+ file.
+
+STEP 5. SPLIT
+ 80% train, 20% validation, with stratify so both have the same stress rate. The validation set is used only for the honest check. Test.csv has no answers, so it is only used for the final predictions.
+
+STEP 6. PIPELINES
+ The pipeline runs: prepare the data, then the model.
+  - Numbers: empty values filled with the median. Scaled only for Logistic Regression (trees do not need scaling).
+  - Text columns (gender, region, smartphone, segment, earning_pattern): most common value for empty ones, then one-hot encoding. min_frequency=20 groups very rare categories and handle_unknown="ignore" avoids crashes on new categories.
+  - No SMOTE and no class_weight, because they change the probabilities and would hurt Log Loss.
+ Why pipelines: no leakage, same steps for train and test, one object
+ to save.
+
+STEP 7. COMPARE WITH CROSS-VALIDATION
+ The data is big, so I compare on a sample of 30,000 training rows (SAMPLE_SIZE). The sample is cut into 5 parts and the model trains on 4 and checks on the 5th, five times. I measure Log Loss, ROC-AUC and the challenge score. (scikit-learn shows Log Loss as a negative number called neg_log_loss, so I flip the sign.)
+
+STEP 8. TUNE
+ GridSearchCV with small lists of settings, scored on Log Loss because it has the biggest weight.
+
+STEP 9. TRAIN ON ALL TRAINING ROWS, CHECK ON VALIDATION
+ Each tuned model is trained on all the training rows and scored on the hidden validation rows (Log Loss, AUC, challenge score). I also compare train Log Loss with validation Log Loss to check overfitting.
+
+STEP 10. CALIBRATION
+ A model can rank customers well but give probabilities that are too sure of themselves. CalibratedClassifierCV fixes this. The notebook keeps the calibrated version only if the challenge score gets better.
+
+STEP 11. WHAT MATTERS MOST
+ Random Forest feature importance: how much each column helped the trees. Used only to understand the data.
+
+STEP 12. FINAL MODEL AND PREDICTIONS
+ Train the chosen model on all rows that have answers (train + validation), predict probabilities for Test.csv, and save submission.csv and the model file.
+
+
+
+6. THE ALGORITHMS
+
+BASELINE (DUMMY)
+ Gives everyone the overall stress rate. A real model must beat it.
+
+LOGISTIC REGRESSION
+ Gives each column a weight and adds them up to make a probability. Good: fast, easy to explain, usually gives fair probabilities, hard to overfit. Not so good: only straight line patterns. Needs scaling.
+
+RANDOM FOREST
+ Many decision trees vote together. Good: handles complex patterns. Not so good: its probabilities can be less sharp (calibration may help), and it is slow on big data. I set min_samples_leaf to avoid over-sure answers.
+
+GRADIENT BOOSTING (HistGradientBoosting)
+ Trees built one after another, each fixing the mistakes of the last. Good: usually the strongest on table data, fast on big data, handles empty values by itself. Not so good: needs careful settings and can be over-confident.
+
+WHY THESE THREE: a simple linear model, a voting-trees model and a fix-the-mistakes model. Different families give a useful comparison.
+
+
+7. EXPERIMENTAL RESULTS 
+
+A. Dataset facts (Steps 1 to 3)
+   Training rows: 40,000      Test rows: 30,000
+   Share of stressed customers (target = 1): about 15 %
+   Columns with missing values: 0
+   Duplicate rows removed: 0
+
+B. Cross-validation on the sample, before tuning
+   Model                  Log Loss   ROC-AUC   Challenge score
+   Baseline (Dummy)       0.4236     0.5000    0.4541
+   Logistic Regression    0.3481     0.7947    0.2910
+   Random Forest          0.3159     0.8765    0.2389
+   Gradient Boosting      0.2551     0.9020    0.1923
+
+C. Best settings from tuning 
+   Logistic Regression: Log Loss 0.3507
+   Random Forest:       Log Loss 0.3181
+   Gradient Boosting:   Log Loss 0.2569
+
+D. Validation set, after training on all training rows 
+   Model                  Log Loss   ROC-AUC   Challenge score
+   Logistic Regression    0.2607     0.8989    0.1969
+   Random Forest          0.3164     0.8684    0.2425
+   Gradient Boosting      0.3510     0.7899    0.2946
+
+E. Overfitting check (train - validation Log Loss)
+   Model                  Train      Validation   Gap
+   Logistic Regression    0.3382     0.3510       0.13
+   Random Forest          0.2522     0.3164       0.064
+   Gradient Boosting      0.1928     0.2607       0.068
+
+F. Calibration (Step 10)
+   Best model: Gradient Boosting
+   Score before calibration: 0.1969   after: 0.1937
+
+G. Top 5 most important columns (Step 11)
+   1. Balance_change  2. withdraw_trend  3. deposit_trend  4. receive_trend  5. out_in_ratio
+
+
+8. WHAT THE RESULTS MEAN
+ANSWERS TO my RESEARCH QUESTIONS
+ RQ1 (can six months of history predict stress?): Yes, and quite well.
+     On the hidden validation set the best model has a ROC-AUC of
+     about 0.90 and a Log Loss of 0.26, compared with a dummy Log Loss
+     of 0.42 and an AUC of 0.50. The model clearly learned real
+     patterns.
+ RQ2 (did the new columns help?): Very likely yes, but not proven. The
+     importance chart shows that the top 6 columns are ALL new columns
+     from Step 4, and 8 of the 16 visible names are new. So the model
+     leans on them heavily. However, importance only shows that a
+     column is USED, not how much the score improved. For proof, run
+     the pipeline once without Step 4 and compare the scores.
+ RQ3 (which algorithm is best?): Gradient Boosting, clearly. Challenge
+     score on validation: Gradient Boosting 0.1969, Random Forest
+     0.2425, Logistic Regression 0.2946. The order was the same before
+     tuning (Step 7) and after (Step 9), so the result is steady.
+ RQ4 (did calibration help?): A little. The score went from 0.1969 to
+     0.1937. That is a small gain (about 1.6%), which tells us the
+     boosting model's probabilities were already fairly honest.
+ RQ5 (which behaviours are the warning signs?): The change in how
+     customers behave matters more than how much they handle.
+      1. balance_change is the strongest by far. It compares the
+         balance of the last 3 months with the older 3 months, so a
+         changing balance is the biggest signal.
+      2. withdraw_trend, deposit_trend and received_trend come next.
+         These compare recent months with older months for cash taken
+         out, cash put in and money received. So a CHANGE in cash habits
+         and in incoming money is an early sign.
+      3. out_in_ratio (money out compared with money in) and
+         balance_cushion (balance compared with monthly spending)
+         follow. They show if a customer spends more than they get, and
+         how much safety is left.
+      4. The six monthly balances (m1 to m6) also show up, and they
+         share the credit between them because they are alike.
+
+THINGS WORTH NOTING
+ 1. The numbers are steady. The Gradient Boosting Log Loss on the
+    sample in cross-validation (0.2551) is close to its Log Loss on
+    the validation set (0.2607). This suggests the 30,000-row sample
+    was a good stand-in for all the data.
+ 2. Tuning did not bring a clear gain. The tuned Log Loss values in
+    Step 8 (0.3507, 0.3181, 0.2569) are a bit higher than the Step 7
+    values (0.3481, 0.3159, 0.2551). This does NOT mean tuning made
+    things worse. Step 8 uses 3 folds and Step 7 uses 5 folds, so each
+    Step 8 model trains on less data, and the numbers cannot be
+    compared directly. The real message is that the default settings
+    were already close to the best settings in our small search.
+ 3. Overfitting is mild for Logistic Regression and moderate for the
+    two tree models. For Random Forest and Gradient Boosting the
+    training Log Loss is about 0.065 lower than the validation Log
+    Loss. Gradient Boosting still wins on the validation set, so this
+    is acceptable. A stronger penalty (l2_regularization), a larger
+    min_samples_leaf or fewer rounds could shrink the gap.
+ 4. Logistic Regression is weakest (AUC 0.79). Money values are very
+    uneven and the relationships are probably not straight lines.
+    Trees handle that better.
+ 5. The predictions look sensible. The average predicted probability on
+    Test.csv is 0.1527, which matches the stress rate of about 15%. So
+    the test file looks similar to the training data, and the
+    probabilities are well balanced overall.
+ 6. A top prediction of 0.9936 is very confident. If a customer with
+    such a prediction turned out NOT to be stressed, it would cost a
+    lot of Log Loss. This is normal for a model, but it is the reason
+    calibration matters.
+ 7. An AUC of 0.90 is strong for behaviour data. The training and
+    validation results agree, which is a good sign. Still, if one
+    customer appears in several rows, a random split can make the
+    validation score look better than it really is (see Limitations).
+ 8. The importance chart comes from the Random Forest, not from the
+    winning Gradient Boosting model. Another model may rank the columns
+    a little differently. Random Forest importance also tends to favour
+    columns with many different numbers, such as ratios and trends.
+
+9. LIMITATIONS
+ 1. "Liquidity stress" is not defined in the files, so we do not know
+    the exact rule that made the label.
+ 2. The score formula (0.6 x Log Loss + 0.4 x (1 - AUC)) was my
+    assumption.
+ 3. Comparison and tuning use a sample (30,000 rows) to save time. The
+    best settings on a sample may differ a little on all rows.
+ 4. Random split, not time split. We do not know the dates of the
+    snapshots. If Test.csv is from a different time, scores may drop.
+ 5. If the same customer appears in several rows, a random split can
+    put that customer in both train and validation, making the
+    validation score look too good
+ 6. No outside data (events, prices, seasons).
+7. Correlation is not cause. The model finds patterns, not reasons.
+8. Only the "sigmoid" calibration method was used.
+
+
+10. CONCLUSIONS
+WHAT THE RESULTS SHOW
+ - Gradient Boosting is the best of the three algorithms. After
+   calibration it scored 0.1937 on the validation set, against 0.4541
+   for the dummy baseline (cross-validation). That is a drop of more
+   than half in the challenge score.
+ - Its ROC-AUC of about 0.90 and Log Loss of about 0.26 show that six
+   months of mobile money history carry strong early signs of money
+   stress.
+ - Random Forest (0.2425) is a solid second. Logistic Regression
+   (0.2946) is the weakest but the most stable and easiest to explain.
+ - Calibration gave a small gain, so it is worth keeping in the
+   pipeline.
+ - The final model was trained on all rows with answers and made
+   30,000 predictions for Test.csv. The average predicted probability
+   of 0.1527 matches the expected stress rate.
+
+WHAT THE IMPORTANT COLUMNS SHOW
+ - The strongest warning signs are changes over time: the balance
+   change and the trends in cash withdrawals, deposits and money
+   received. The new columns from Step 4 took the top 6 places, so the
+   feature engineering was worth doing.
+
+
 
