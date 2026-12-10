@@ -100,13 +100,3 @@ Lower is better for Log Loss and the challenge score. Higher is better for ROC-A
 
 **In short:** Gradient Boosting is the best model, and its final validation score of 0.1937 is less than half the dummy baseline’s 0.4541.
 
-## Important checks
-
-- Confirm the scoring formula on the competition page.
-- Check the missing-values table. The notebook assumes a missing transaction means “no activity” (0).
-- Check the competition’s sample submission and rename the columns in `submission.csv` if needed.
-- If the same customer appears in more than one row, the validation score can look better than it really is.
-
-## Next steps
-
-Try LightGBM or XGBoost, blend the three models, add more trend columns, and use SHAP to explain single predictions.
