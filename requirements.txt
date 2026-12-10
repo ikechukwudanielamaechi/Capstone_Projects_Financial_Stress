@@ -1,0 +1,11 @@
+# Libraries for both projects (Climate Risk and Financial Stress)
+# Install with:  pip install -r requirements.txt
+# Python 3.9 or newer is recommended.
+
+pandas>=1.5
+numpy>=1.23
+scikit-learn>=1.2
+matplotlib>=3.6
+seaborn>=0.12
+joblib>=1.2
+notebook>=6.5
